@@ -43,6 +43,10 @@ class StorageSettings(BaseModel):
     save_agent_runs: bool = True
     agent_runs_dir: str = os.path.join(BASE_DIR, "agent_runs")
 
+class McpSettings(BaseModel):
+    # The MCP server file that the agent starts and uses for tools.
+    server_path: str = os.path.join(BASE_DIR, "mcp_server.py")
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=os.path.join(BASE_DIR, ".env"), extra="allow")
@@ -58,6 +62,7 @@ class Settings(BaseSettings):
     llm: LLMSettings = LLMSettings()
     storage: StorageSettings = StorageSettings()
     timeout: int = 20
+    mcp: McpSettings = McpSettings()
 
 
 settings = Settings()

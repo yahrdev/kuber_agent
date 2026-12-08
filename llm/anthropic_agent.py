@@ -1,15 +1,13 @@
 import logging
-
 import anthropic
-from llm.tools_registry import build_tool_registry
-from llm.tool_schemas import tools_schemas
-from tools.agent_tools import open_agent_tools
 from llm.promts import SYSTEM_PROMPT, STEP_LIMIT_MESSAGE, STEP_LIMIT_FALLBACK
 from llm.run_recorder import RunRecorder
 from shared.errors import ConfigError, LLMError, LLMUnavailable
-from shared.tool_output import describe_error, result_to_text
 from dataclasses import dataclass
 from typing import Any
+import asyncio
+import sys
+from mcp import Client, StdioServerParameters
 
 # Python's standard logger for THIS file. It writes messages for the developer.
 # We call it "log", not "logger", so it is not mixed up with tools.logger
@@ -46,10 +44,13 @@ class AnthropicAgent():
 
         # Saves this run into a file in agent_runs/ (if save_agent_runs is True).
         self._recorder = RunRecorder(settings, question)
-        self._recorder.system_prompt(self._system, [t["name"] for t in tools_schemas])
-        # Step counter and "how many messages are already written to the file".
         self._step = 0
         self._recorded_messages = 0
+        self._server = StdioServerParameters(
+            command=sys.executable,
+            args=[self._settings.mcp.server_path],
+        )
+        self._tools: list[dict] = []
 
     @staticmethod
     def _build_first_message(question: str) -> list[dict]:
@@ -170,7 +171,7 @@ class AnthropicAgent():
             model=self._settings.llm.strong_model,
             max_tokens=self._settings.llm.tools_max_tokens,
             system=self._system,
-            tools=tools_schemas,   # always send tools: the history has tool calls in it
+            tools=self._tools,   # always send tools: the history has tool calls in it
         )
         self._recorder.from_model(
             self._step, result.stop_reason, result.assistant_content, result.usage
@@ -183,7 +184,7 @@ class AnthropicAgent():
         Also writes the answer (or the error) to the run file.
         """
         try:
-            answer = self._run_loop()
+            answer = asyncio.run(self._run_loop())
         except Exception as error:
             # Save the error into the run file, then let main.py handle it as before.
             self._recorder.error(error)
@@ -193,7 +194,7 @@ class AnthropicAgent():
             log.info("The run is saved to %s", self._recorder.path)
         return answer
 
-    def _run_loop(self) -> str:
+    async def _run_loop(self) -> str:
         """
         The agent loop. Returns the final answer as plain text.
 
@@ -202,9 +203,15 @@ class AnthropicAgent():
         """
         max_steps = self._settings.llm.max_agent_loop_number
 
-        with open_agent_tools(settings=self._settings) as tools:
-            # Build the registry ONCE, not on every step.
-            tool_registry = build_tool_registry(tools)
+        async with Client(self._server) as client:
+            # Ask the server for its tool list and convert it to the Anthropic format.
+            server_tools = await client.list_tools()
+            self._tools = [
+                {"name": t.name, "description": t.description, "input_schema": t.input_schema}
+                for t in server_tools.tools
+            ]
+
+            self._recorder.system_prompt(self._system, [t["name"] for t in self._tools])
 
             for step in range(max_steps):
                 llm_result = self._ask_model()
@@ -219,10 +226,8 @@ class AnthropicAgent():
                     "role": "assistant",
                     "content": llm_result.assistant_content,
                 })
-                tools_results = self._run_tools(
-                    tool_calls=llm_result.data,
-                    tool_registry=tool_registry,
-                )
+                tools_results = await self._run_tools(llm_result.data, client)
+
                 self._message.append({
                     "role": "user",
                     "content": tools_results,
@@ -270,59 +275,22 @@ class AnthropicAgent():
             if block.type == "text"
         )
 
-    def _run_tools(self, tool_calls, tool_registry):
+    async def _run_tools(self, tool_calls, client):
         tool_results = []
-
         for tool_call in tool_calls:
+            # Ask the server to run the tool. The server finds the function,
+            # runs it, cuts long results and turns errors into short text.
+            result = await client.call_tool(tool_call.name, tool_call.input)
 
-            # 1. Find the Python method. .get() returns None instead of
-            #    crashing when the model asks for a tool that does not exist.
-            func = tool_registry.get(tool_call.name)
-            if func is None:
-                log.warning("The model asked for an unknown tool: %s", tool_call.name)
-                tool_results.append(_error_result(
-                    tool_call.id,
-                    f"Unknown tool: {tool_call.name}. Use only the tools from the list.",
-                ))
-                continue   # go to the next tool call
+            # The answer is a list of blocks. Our tools return one text block.
+            text = "".join(b.text for b in result.content if b.type == "text")
 
-            # 2. Run the tool. This is the ONE place where we catch errors
-            #    from ALL tools (pods, events, nodes, logs...).
-            try:
-                result = func(**tool_call.input)
-            except Exception as error:
-                # For the developer: the full error with the exact place in the code
-                # (log.exception adds the traceback automatically).
-                log.exception(
-                    "Tool %s failed. Input: %s", tool_call.name, tool_call.input
-                )
-                # For the model: a short message, so it can try another way.
-                tool_results.append(_error_result(
-                    tool_call.id,
-                    f"{tool_call.name} failed: {describe_error(error)}",
-                ))
-                continue
-
-            # 3. Everything is OK - give the result to the model as text.
             tool_results.append({
                 "type": "tool_result",
                 "tool_use_id": tool_call.id,
-                "content": result_to_text(result, self._settings.llm.max_tool_result_chars),
+                "content": text,
+                "is_error": result.is_error,   # True if the tool raised ToolError
             })
-
         return tool_results
 
 
-# ---------------------------------------------------------------------------
-# Helper functions for _run_tools.
-# They are outside the class because they need neither self nor the class.
-# ---------------------------------------------------------------------------
-
-def _error_result(tool_use_id: str, message: str) -> dict:
-    """Builds a tool result that tells the model: this tool call failed."""
-    return {
-        "type": "tool_result",
-        "tool_use_id": tool_use_id,
-        "content": message,
-        "is_error": True,
-    }
