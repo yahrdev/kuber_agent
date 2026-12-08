@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     kuber: KuberSettings = KuberSettings()
     llm: LLMSettings = LLMSettings()
     storage: StorageSettings = StorageSettings()
+    timeout: int = 20
 
 
 settings = Settings()

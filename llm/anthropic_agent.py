@@ -1,14 +1,13 @@
-import json
 import logging
 
 import anthropic
-from kubernetes.client.exceptions import ApiException
 from llm.tools_registry import build_tool_registry
 from llm.tool_schemas import tools_schemas
 from tools.agent_tools import open_agent_tools
 from llm.promts import SYSTEM_PROMPT, STEP_LIMIT_MESSAGE, STEP_LIMIT_FALLBACK
 from llm.run_recorder import RunRecorder
 from shared.errors import ConfigError, LLMError, LLMUnavailable
+from shared.tool_output import describe_error, result_to_text
 from dataclasses import dataclass
 from typing import Any
 
@@ -252,43 +251,6 @@ class AnthropicAgent():
         text = self._parse_final_response_blocks(llm_result.assistant_content)
         return text or STEP_LIMIT_FALLBACK
 
-    def _result_to_text(self, result) -> str:
-        """
-        The model gets tool results as text.
-        Logs are already a string - we give them as they are, so the line breaks stay.
-        Dicts and lists we turn into JSON text.
-        Too long results are cut to max_tool_result_chars (see config.py).
-        """
-        limit = self._settings.llm.max_tool_result_chars
-
-        # Logs: cut the TOP (old lines) and keep the BOTTOM,
-        # because the newest lines (and the error) are at the bottom.
-        if isinstance(result, str):
-            if not result:
-                # An empty string can confuse the model, so we say it clearly.
-                return "(no log lines)"
-            if len(result) <= limit:
-                return result
-            # [-limit:] = the LAST `limit` characters.
-            text = result[-limit:]
-            # The first line is probably cut in the middle - drop it.
-            text = text.split("\n", 1)[-1]
-            return (f"(cut: the logs were {len(result)} chars, only the last part is shown. "
-                    f"Ask for fewer lines with tail_lines.)\n" + text)
-
-        # Lists and dicts: FIRST turn them into text, THEN measure and cut.
-        # (len() of a list counts items, not characters, so we cannot cut before.)
-        # default=str turns things JSON cannot handle (for example dates) into strings.
-        text = json.dumps(result, ensure_ascii=False, default=str)
-        if len(text) <= limit:
-            return text
-        # JSON is not sorted by time, so we keep the BEGINNING here.
-        return (text[:limit]
-                + f"\n... (cut: the result was {len(text)} chars, only the first {limit} are shown. "
-                  f"Ask for less: use namespace, label_selector or object_name.)")
-
-
-
     @staticmethod
     def _parse_tool_calls(response):
         return [
@@ -337,7 +299,7 @@ class AnthropicAgent():
                 # For the model: a short message, so it can try another way.
                 tool_results.append(_error_result(
                     tool_call.id,
-                    f"{tool_call.name} failed: {_describe_error(error)}",
+                    f"{tool_call.name} failed: {describe_error(error)}",
                 ))
                 continue
 
@@ -345,7 +307,7 @@ class AnthropicAgent():
             tool_results.append({
                 "type": "tool_result",
                 "tool_use_id": tool_call.id,
-                "content": self._result_to_text(result),
+                "content": result_to_text(result, self._settings.llm.max_tool_result_chars),
             })
 
         return tool_results
@@ -364,40 +326,3 @@ def _error_result(tool_use_id: str, message: str) -> dict:
         "content": message,
         "is_error": True,
     }
-
-
-
-
-def _describe_error(error: Exception) -> str:
-    """
-    Turns an error into a short, clear message for the model.
-    For Kubernetes errors we add a hint about what to do next.
-    """
-    if isinstance(error, ApiException):
-        message = _kubernetes_message(error)
-        if error.status == 404:
-            return f"(404) Not Found: {message}. Check the name with a list_... tool."
-        if error.status == 403:
-            return f"(403) Forbidden: the agent has no permission for this. {message}"
-        return f"({error.status}) {error.reason}: {message}"
-
-    # Any other error: its type and text,
-    # for example "TypeError: missing argument 'pod_name'".
-    return f"{type(error).__name__}: {error}"
-
-
-def _kubernetes_message(error: ApiException) -> str:
-    """
-    Kubernetes puts the useful explanation inside the error body (JSON),
-    in the "message" field. If we cannot read it, we use the short reason.
-    """
-    try:
-        return json.loads(error.body).get("message", error.reason)
-    except (TypeError, ValueError, AttributeError):
-        return error.reason
-
-
-
-
-
-
