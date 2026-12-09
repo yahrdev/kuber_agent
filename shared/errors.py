@@ -1,37 +1,26 @@
-# shared/errors.py
-#
-# Our own error types for the whole agent.
-# They all come from ONE base class (AppError), so the entry point
-# can catch every "expected" problem with one line: except AppError.
-
-
 class AppError(Exception):
-    """Base for all errors of the agent. The entry point (main.py) catches this one."""
+    """Base class for all expected errors. main.py catches this one."""
 
 
 class ConfigError(AppError):
-    """Wrong settings: no API key, wrong model name, unknown log provider."""
+    """Wrong settings: no API key, unknown model, unknown log provider."""
 
 
 class ClusterError(AppError):
-    """Cannot work with the Kubernetes cluster at all:
-    no kubeconfig file, the cluster is not reachable, wrong credentials.
+    """The cluster cannot be used at all: no kubeconfig, wrong context.
 
-    Note: a problem with ONE tool call (for example "pod not found")
-    is NOT this error. That one goes back to the model as a tool result,
-    so the model can try another way.
+    An error in one tool call (for example "pod not found") is not a ClusterError:
+    it goes back to the model as a tool result, so the model can try another way.
     """
 
 
 class LLMError(AppError):
-    """Any problem with the language model (Claude)."""
+    """Any problem with the Claude API."""
 
 
-class LLMUnavailable(LLMError):
-    """The model is temporarily unavailable: no internet, rate limit, server down.
-    Usually it helps to try again a bit later."""
+class LLMUnavailableError(LLMError):
+    """The API is temporarily unavailable: no connection, rate limit, server error."""
 
 
-class LLMBadAnswer(LLMError):
-    """The model answered, but we cannot use the answer:
-    it was cut off (max_tokens), the model refused, or the stop reason is unknown."""
+class LLMBadAnswerError(LLMError):
+    """The model answered, but the answer cannot be used (for example, it was cut off)."""

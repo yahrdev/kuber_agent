@@ -1,7 +1,4 @@
-# llm/promts.py
-#
-# All texts that we send to the model live here, in one place.
-
+"""All texts that are sent to the model."""
 
 SYSTEM_PROMPT = """You are a Kubernetes diagnostics assistant. A user asks you why something \
 in their cluster does not work. Your job is to find the real cause and explain it clearly.
@@ -42,8 +39,9 @@ Then:
 - Do not call the same tool with the same input twice.
 
 ## How to investigate
-A good order is: find_workloads (if the namespace is unknown) -> deployment -> pods -> pod status (look at last_state!) ->
-pod config (limits, probes) -> events -> application logs -> nodes.
+A good order is: find_workloads (if the namespace is unknown) -> deployment -> pods ->
+pod status (look at last_state!) -> pod config (limits, probes) -> events ->
+application logs -> nodes.
 Stop as soon as you have found the cause and have evidence for it.
 
 ## Answer format
@@ -55,7 +53,7 @@ Keep it short. Do not paste long raw tool output, quote only the important lines
 """
 
 
-# Added to the history when the agent reaches the step limit (max_agent_loop_number).
+# Added to the history when the agent reaches the step limit (settings.llm.max_steps).
 STEP_LIMIT_MESSAGE = (
     "Step limit reached. Do not call tools anymore. "
     "Give your best answer from what you already know and say what you could not check."

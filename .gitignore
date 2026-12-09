@@ -1,13 +1,19 @@
-# Log files can contain names and errors from the cluster - do not commit them.
-*.log
-
-# Secrets (API keys, cluster access) - never commit them.
+# Secrets: API keys and cluster access. Never commit them.
 .env
 *.kubeconfig
 
-# The virtual environment: every computer creates its own from requirements.txt.
+# Logs and saved agent runs. They can contain real data from the cluster.
+*.log
+agent_runs/
+
+# Python
 .venv/
 __pycache__/
+*.pyc
 
-# Saved agent runs: they contain real data from the cluster - do not commit them.
-agent_runs/
+# IDE settings
+.vscode/
+.idea/
+
+# Personal notes
+tasks.txt

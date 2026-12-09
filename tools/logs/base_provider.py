@@ -1,47 +1,42 @@
-from abc import abstractmethod, ABC
+from abc import ABC, abstractmethod
 
 from kubernetes import client
 
 
 class BaseLogger(ABC):
+    """Common interface for log providers (Kubernetes API now, Loki or Elasticsearch later)."""
 
     @classmethod
     @abstractmethod
-    def from_settings(
-        cls,
-        settings: dict,
-        k8s_client: client.ApiClient
-    ) -> "BaseLogger":
+    def from_settings(cls, settings, k8s_client: client.ApiClient) -> "BaseLogger":
+        """Creates the provider. Each provider takes only what it needs:
+        KubernetesLogger uses the shared k8s_client, other providers can open
+        their own connection with a URL and a token from settings.
         """
-        Creates the provider from settings.
 
-        Each provider takes only what it needs:
-        - KubernetesLogger uses the shared k8s_client;
-        - LokiLogger / ElasticLogger will take their URL, token, etc. from settings
-          and open their own connection.
+    @abstractmethod
+    def get_application_logs(
+        self, namespace: str, pod_name: str, container_name: str, tail_lines: int = 100
+    ) -> str:
+        """Returns the last log lines of one container of an application pod."""
+
+    @abstractmethod
+    def get_control_plane_logs(
+        self,
+        pod_name: str,
+        container_name: str,
+        tail_lines: int = 100,
+        namespace: str = "kube-system",
+    ) -> str:
+        """Returns the last log lines of a Kubernetes system component."""
+
+    @abstractmethod
+    def get_node_logs(self, node_name: str, service_name: str, tail_lines: int = 100) -> str:
+        """Returns the last log lines of a system service on a node."""
+
+    @abstractmethod
+    def close(self) -> None:
+        """Closes only the connections the provider opened itself.
+
+        The shared k8s_client is not owned by the provider and must not be closed here.
         """
-        pass
-
-    @abstractmethod
-    def get_application_logs(self):
-        pass
-
-    @abstractmethod
-    def get_control_plane_logs(self):
-        pass
-
-    @abstractmethod
-    def get_node_logs(self):
-        pass
-
-    @abstractmethod
-    def get_audit_logs(self):
-        pass
-
-    @abstractmethod
-    def close(self):
-        """
-        Closes ONLY the connections the provider opened itself.
-        The shared k8s_client must not be closed here - it is not owned by the provider.
-        """
-        pass

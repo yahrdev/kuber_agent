@@ -3,28 +3,19 @@ from kubernetes import client
 
 class Deployments:
     """
-    Reads information about deployments from Kubernetes.
+    Reads deployment information from Kubernetes.
 
-    A deployment is an "order" for Kubernetes, for example:
-    "always keep 3 pods of backend, version 1.4.2".
-    Kubernetes creates the pods and watches them. If a pod dies,
-    it creates a new one. When we change the version, it replaces
-    the old pods with new ones step by step (this is called a "rollout").
-
-    The status of a deployment answers two questions:
-    - How many pods did we order, and how many are really ready?
-    - Did the update to the new version finish, or is it stuck?
+    The status answers two questions:
+    - How many pods are desired, and how many are ready?
+    - Did the rollout of the new version finish, or is it stuck?
     """
 
     def __init__(self, k8s_client: client.ApiClient):
-        # Deployments are not in CoreV1Api, they are in AppsV1Api.
-        # It uses the same connection, it does not open a new one.
         self.api = client.AppsV1Api(k8s_client)
 
     def list_deployments(self, namespace: str) -> list[dict]:
         """
-        Returns a SHORT summary of all deployments in a namespace.
-        The agent uses it to quickly see which deployment has a problem.
+        Returns a short summary of all deployments in a namespace.
 
         Returns (example):
             [
@@ -32,7 +23,7 @@ class Deployments:
                 {"name": "frontend", "ready": "2/2", "up_to_date": 2, "rollout": "complete"},
             ]
 
-        "ready"      - ready pods / ordered pods.
+        "ready"      - ready pods / desired pods.
         "up_to_date" - how many pods already run the NEW version.
         "rollout"    - "complete", "in progress" or "stuck".
         """
@@ -51,7 +42,7 @@ class Deployments:
 
     def get_deployment_status(self, namespace: str, deployment_name: str) -> dict:
         """
-        Returns a detailed report about ONE deployment.
+        Returns a detailed report about one deployment.
 
         Returns (example):
             {
@@ -91,33 +82,22 @@ class Deployments:
             "name": deployment.metadata.name,
             "namespace": deployment.metadata.namespace,
 
-            # desired     - how many pods we ordered.
-            # current     - how many pods exist now (during an update it can be
-            #               MORE than desired: old and new pods live together).
-            # ready       - how many pods are ready to accept requests.
-            # updated     - how many pods already run the NEW version.
-            # available   - how many pods are ready long enough to be trusted.
-            # unavailable - how many ordered pods are missing or not ready.
+            # During a rollout "current" can be bigger than "desired":
+            # old and new pods run at the same time.
             "replicas": counts,
-
             "rollout": self._rollout_state(deployment, counts),
-
-            # Which version(s) the deployment WANTS to run. After a bad update
-            # this often shows the version that does not work.
+            # The images the deployment wants to run. After a bad update
+            # this often shows the broken version.
             "images": [c.image for c in deployment.spec.template.spec.containers],
-
-            # The labels that connect the deployment with its pods.
             "pod_selector": self._pod_selector(deployment),
-
             "problems": self._find_problems(deployment),
         }
 
     @staticmethod
     def _count_replicas(deployment) -> dict:
         """
-        Collects all pod counters of a deployment in one place.
-        Kubernetes leaves a counter empty (None) when it is 0,
-        so we replace None with 0 to make the numbers easy to compare.
+        Collects all pod counters of a deployment.
+        Kubernetes leaves a counter empty (None) when it is 0, so None becomes 0.
         """
         status = deployment.status
         return {
@@ -132,19 +112,21 @@ class Deployments:
     @staticmethod
     def _rollout_state(deployment, counts: dict) -> str:
         """
-        Turns the counters and conditions into one simple word:
-        "stuck", "complete" or "in progress".
+        Returns the rollout state: "stuck", "complete" or "in progress".
         """
-        # Kubernetes gives up waiting for an update after some time
-        # (10 minutes by default) and writes "ProgressDeadlineExceeded".
+        # Kubernetes stops waiting for a rollout after progressDeadlineSeconds
+        # (10 minutes by default).
         for condition in deployment.status.conditions or []:
-            if condition.type == "Progressing" and condition.reason == "ProgressDeadlineExceeded":
+            if (
+                condition.type == "Progressing"
+                and condition.reason == "ProgressDeadlineExceeded"
+            ):
                 return "stuck"
 
-        # The update is complete when ALL ordered pods run the new version,
-        # are ready, and no old pods are left.
+        # Complete: all desired pods run the new version, are ready,
+        # and no old pods are left.
         desired = counts["desired"]
-        if counts["updated"] == desired and counts["ready"] == desired and counts["current"] == desired:
+        if counts["updated"] == counts["ready"] == counts["current"] == desired:
             return "complete"
 
         return "in progress"
@@ -152,8 +134,8 @@ class Deployments:
     @staticmethod
     def _pod_selector(deployment) -> str | None:
         """
-        Turns the deployment's labels into a string like "app=backend,tier=api".
-        This is the same format that Pods.list_pods() expects.
+        Returns the pod labels as a string like "app=backend,tier=api",
+        the format that Pods.list_pods() expects.
         """
         labels = deployment.spec.selector.match_labels or {}
         if not labels:
@@ -165,17 +147,13 @@ class Deployments:
         """
         Returns only the conditions that show a problem.
 
-        A deployment has up to three conditions (yes/no checks):
-        - "Available"      - True is GOOD: enough pods are working.
-        - "Progressing"    - True is GOOD: the update is moving forward.
-        - "ReplicaFailure" - True is BAD: Kubernetes could not create pods
-                             (for example, the namespace has no free quota).
+        - "Available" and "Progressing": "True" is good.
+        - "ReplicaFailure": "True" is bad (Kubernetes could not create pods,
+          for example because of a resource quota).
         """
         problems = []
         for c in deployment.status.conditions or []:
-            # A "True is GOOD" check that is not True.
             good_check_failed = c.type in ("Available", "Progressing") and c.status != "True"
-            # A "True is BAD" check that is True.
             failure_reported = c.type == "ReplicaFailure" and c.status == "True"
             if good_check_failed or failure_reported:
                 problems.append({"type": c.type, "reason": c.reason, "message": c.message})

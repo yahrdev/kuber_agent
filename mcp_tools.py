@@ -1,5 +1,15 @@
+"""MCP tools: thin wrappers around the read-only tools in tools/.
+
+Rules for every tool here:
+- The function name, type hints and docstring become the tool definition
+  that the model sees, so the docstring is written for the model.
+- `ctx: Context` is filled in by the MCP library and is hidden from the model.
+- Every tool calls the real function through _run(), so long results are cut
+  and errors become short, clear messages.
+"""
+
 import logging
-from typing import Callable
+from collections.abc import Callable
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -11,35 +21,21 @@ from tools.agent_tools import AgentTools
 log = logging.getLogger(__name__)
 
 
-# How every tool here works:
-# - The parameters that the MODEL fills in come first.
-# - `ctx: Context` is filled in by the MCP library, the model does not see it.
-#   It goes BEFORE the optional parameters (with "= ..."),
-#   because Python wants optional parameters at the end.
-# - `ctx.request_context.lifespan_context` is the AgentTools box
-#   that lifespan() in mcp_server.py gave us with `yield`.
-# - The docstring is what the model reads to decide when to use the tool.
-# - Every tool calls the real function through _run() (see below),
-#   so the result is cut if it is too long and errors are short and clear.
+def _get_tools(ctx: Context) -> AgentTools:
+    """Returns the AgentTools object that lifespan() in mcp_server.py created."""
+    return ctx.request_context.lifespan_context
 
 
 def _run(function: Callable, *args) -> str:
-    """
-    Calls one function from tools/ and turns its answer into text for the model.
+    """Calls a tool function and returns its result as text for the model.
 
-    - Too long results are cut (the same rules as in the agent:
-      logs keep the end, JSON keeps the beginning).
-    - If the function fails, we raise ToolError with a short clear message.
-      Why ToolError: for any OTHER error the MCP library hides the text
-      and the model sees only "Error executing tool ...", so it cannot
-      understand what went wrong and try another way.
+    Errors are raised as ToolError: for other exceptions the MCP library hides
+    the message, and the model sees only "Error executing tool ...".
     """
     try:
         result = function(*args)
     except Exception as error:
-        # For the developer: the full error with the traceback, in agent.log.
         log.exception("Tool %s failed. Input: %s", function.__name__, args)
-        # For the model: a short message, e.g. "(404) Not Found: ...".
         raise ToolError(describe_error(error)) from error
     return result_to_text(result, settings.llm.max_tool_result_chars)
 
@@ -62,8 +58,7 @@ def find_workloads(name: str, ctx: Context) -> str:
 
     name: part of the application name, one word, e.g. "loki" or "backend".
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.search.find_workloads, name)
+    return _run(_get_tools(ctx).search.find_workloads, name)
 
 
 # ---------------------------------------------------------------------------
@@ -87,8 +82,7 @@ def list_pods(namespace: str, ctx: Context, label_selector: str | None = None) -
         get_deployment_status to see the pods of one application.
         Omit it to get all pods in the namespace.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.pods.list_pods, namespace, label_selector)
+    return _run(_get_tools(ctx).pods.list_pods, namespace, label_selector)
 
 
 def get_pod_status(namespace: str, pod_name: str, ctx: Context) -> str:
@@ -105,8 +99,7 @@ def get_pod_status(namespace: str, pod_name: str, ctx: Context) -> str:
     namespace: Kubernetes namespace of the pod.
     pod_name: exact pod name, e.g. "backend-7d9f8c-x2k4p". Get it from list_pods.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.pods.get_pod_status, namespace, pod_name)
+    return _run(_get_tools(ctx).pods.get_pod_status, namespace, pod_name)
 
 
 def get_pod_config(namespace: str, pod_name: str, ctx: Context) -> str:
@@ -124,8 +117,7 @@ def get_pod_config(namespace: str, pod_name: str, ctx: Context) -> str:
     namespace: Kubernetes namespace of the pod.
     pod_name: exact pod name. Get it from list_pods.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.configuration.get_pod_config, namespace, pod_name)
+    return _run(_get_tools(ctx).configuration.get_pod_config, namespace, pod_name)
 
 
 # ---------------------------------------------------------------------------
@@ -155,8 +147,7 @@ def get_events(
         false: also Normal events, e.g. Killing, Pulled, Scheduled.
         Use false when the warnings alone do not explain what happened.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.events.get_events, namespace, object_name, only_warnings)
+    return _run(_get_tools(ctx).events.get_events, namespace, object_name, only_warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -173,8 +164,7 @@ def list_nodes(ctx: Context) -> str:
     at the same time. Nodes have no namespace. May fail if there is no
     cluster-wide read access.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.nodes.list_nodes)
+    return _run(_get_tools(ctx).nodes.list_nodes)
 
 
 def get_node_status(node_name: str, ctx: Context) -> str:
@@ -188,8 +178,7 @@ def get_node_status(node_name: str, ctx: Context) -> str:
     node_name: exact node name, e.g. "worker-2". Get it from list_nodes or
         from the "node" field of get_pod_status.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.nodes.get_node_status, node_name)
+    return _run(_get_tools(ctx).nodes.get_node_status, node_name)
 
 
 # ---------------------------------------------------------------------------
@@ -206,8 +195,7 @@ def list_deployments(namespace: str, ctx: Context) -> str:
 
     namespace: Kubernetes namespace.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.deployments.list_deployments, namespace)
+    return _run(_get_tools(ctx).deployments.list_deployments, namespace)
 
 
 def get_deployment_status(namespace: str, deployment_name: str, ctx: Context) -> str:
@@ -224,12 +212,11 @@ def get_deployment_status(namespace: str, deployment_name: str, ctx: Context) ->
     deployment_name: exact deployment name, e.g. "backend".
         Get it from list_deployments.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.deployments.get_deployment_status, namespace, deployment_name)
+    return _run(_get_tools(ctx).deployments.get_deployment_status, namespace, deployment_name)
 
 
 # ---------------------------------------------------------------------------
-# Logs (get_audit_logs is not here: it always raises an error)
+# Logs
 # ---------------------------------------------------------------------------
 
 def get_application_logs(
@@ -254,8 +241,10 @@ def get_application_logs(
     tail_lines: how many last lines to return. Default 100. Ask for more
         only if needed: more lines cost more tokens.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.logger.get_application_logs, namespace, pod_name, container_name, tail_lines)
+    return _run(
+        _get_tools(ctx).logger.get_application_logs,
+        namespace, pod_name, container_name, tail_lines,
+    )
 
 
 def get_control_plane_logs(
@@ -282,8 +271,10 @@ def get_control_plane_logs(
     tail_lines: how many last lines to return. Default 100.
     namespace: namespace of the system pods. Default "kube-system".
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.logger.get_control_plane_logs, pod_name, container_name, tail_lines, namespace)
+    return _run(
+        _get_tools(ctx).logger.get_control_plane_logs,
+        pod_name, container_name, tail_lines, namespace,
+    )
 
 
 def get_node_logs(
@@ -306,13 +297,10 @@ def get_node_logs(
     service_name: system service on the node, e.g. "kubelet" or "containerd".
     tail_lines: how many last lines to return. Default 100.
     """
-    tools: AgentTools = ctx.request_context.lifespan_context
-    return _run(tools.logger.get_node_logs, node_name, service_name, tail_lines)
+    return _run(_get_tools(ctx).logger.get_node_logs, node_name, service_name, tail_lines)
 
 
-# All tools of the server, in one list.
-# mcp_server.py puts every function from this list on the "menu".
-# Wrote a new tool above? Add it here too, or the model will not see it.
+# mcp_server.py registers every tool from this list.
 ALL_TOOLS = [
     find_workloads,
     list_pods,

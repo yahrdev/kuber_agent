@@ -5,7 +5,7 @@ from datetime import datetime
 
 class RunRecorder:
     """
-    Saves ONE run of the agent into ONE Markdown file, so a human can read it:
+    Saves one agent run to one Markdown file that is easy to read:
 
         Question
         Step 1:  -> to the model    (what we sent)
@@ -16,10 +16,10 @@ class RunRecorder:
         Final answer
         Total tokens and approximate cost
 
-    The file is written step by step (opened, appended, closed every time),
-    so even if the program crashes, everything before the crash is saved.
+    The file is written step by step, so if the program crashes,
+    everything before the crash is saved.
 
-    If `enabled` is False, every method does nothing.
+    If saving is turned off (settings.storage.save_agent_runs), every method does nothing.
     """
 
     def __init__(self, settings, question: str):
@@ -27,8 +27,8 @@ class RunRecorder:
         self._input_price = settings.llm.input_price_per_mtok
         self._output_price = settings.llm.output_price_per_mtok
 
-        # Tool results have only the id of the call (toolu_01...), not the name.
-        # We remember id -> name, so we can write "Result of list_pods".
+        # Tool results have only the call id, not the tool name,
+        # so we remember id -> name to write "Result of list_pods".
         self._tool_names: dict[str, str] = {}
         self._tokens_in = 0
         self._tokens_out = 0
@@ -39,15 +39,15 @@ class RunRecorder:
 
         os.makedirs(settings.storage.agent_runs_dir, exist_ok=True)
         started = datetime.now()
-        # One file per run, the name is the start time: 2026-12-07_14-30-05.md
+        # One file per run, named by the start time: 2026-12-07_14-30-05.md
         self.path = os.path.join(
             settings.storage.agent_runs_dir,
             started.strftime("%Y-%m-%d_%H-%M-%S") + ".md",
         )
         self._write(
             f"# Agent run {started:%Y-%m-%d %H:%M:%S}\n\n"
-            f"Model: `{settings.llm.strong_model}`, "
-            f"step limit: {settings.llm.max_agent_loop_number}\n\n"
+            f"Model: `{settings.llm.model}`, "
+            f"step limit: {settings.llm.max_steps}\n\n"
             f"## Question\n\n{question}\n"
         )
 
@@ -56,8 +56,7 @@ class RunRecorder:
     # ------------------------------------------------------------------
 
     def system_prompt(self, text: str, tool_names: list[str]) -> None:
-        """The instructions and the list of tools. They are the same on every step,
-        so we write them once, folded (click to open in a Markdown viewer)."""
+        """Writes the system prompt and the tool names once, in a folded block."""
         if not self.enabled:
             return
         self._write(
@@ -67,9 +66,11 @@ class RunRecorder:
         )
 
     def to_model(self, step: int, new_messages: list[dict]) -> None:
-        """What we ADD to the conversation before this request.
-        (The model gets the whole history every time, but the old part
-        is already in the file above, so we write only the new part.)"""
+        """Writes the messages added to the history before this request.
+
+        The model gets the whole history every time, but the old part
+        is already in the file, so only the new part is written.
+        """
         if not self.enabled:
             return
         parts = [f"\n---\n\n## Step {step}\n\n### -> To the model\n"]
@@ -84,7 +85,7 @@ class RunRecorder:
         self._write("".join(parts))
 
     def from_model(self, step: int, stop_reason: str, blocks, usage) -> None:
-        """What the model answered: its text, its tool calls, and the tokens."""
+        """Writes the model answer: text, tool calls and token usage."""
         if not self.enabled:
             return
         tokens_in = getattr(usage, "input_tokens", 0) or 0
@@ -135,7 +136,7 @@ class RunRecorder:
                 title = f"**Result of `{name}`:**"
             return f"\n{title}\n\n{_as_code_block(block['content'])}\n"
         if block.get("type") == "text":
-            # For example the "step limit reached" message from our program.
+            # For example, the "step limit reached" message.
             return f"\n**Message from the program:** {block['text']}\n"
         return f"\n```json\n{_pretty_json(block)}\n```\n"
 
@@ -158,11 +159,9 @@ def _pretty_json(data) -> str:
 
 
 def _as_code_block(text: str) -> str:
-    """Tool results are text. If the text is JSON, we print it nicely
-    (one field per line). If not (for example logs), we print it as it is."""
+    """Pretty-prints JSON results. Other text (for example logs) stays as it is."""
     try:
         return f"```json\n{_pretty_json(json.loads(text))}\n```"
     except (TypeError, ValueError):
-        # Four backticks: logs can contain ``` themselves, and that would
-        # break a normal three-backtick block.
+        # Four backticks, because logs can contain ``` themselves.
         return f"````text\n{text}\n````"

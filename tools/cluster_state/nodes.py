@@ -1,34 +1,24 @@
 from kubernetes import client
 
-
-# For these conditions "True" means a PROBLEM.
-# Be careful: for the "Ready" condition it is the opposite - "True" means OK.
+# For these conditions "True" means a problem (for "Ready" it is the opposite).
 PROBLEM_CONDITIONS = {"MemoryPressure", "DiskPressure", "PIDPressure", "NetworkUnavailable"}
 
 
 class Nodes:
-    """
-    Reads information about nodes from Kubernetes.
-
-    A node is one server (a real or a virtual computer) in the cluster.
-    Pods live on nodes. If a node has a problem, all its pods can suffer.
-
-    Nodes do not belong to any namespace - they belong to the whole cluster.
-    That is why the methods below have no "namespace" parameter.
-    """
+    """Reads node information from Kubernetes. Nodes have no namespace."""
 
     def __init__(self, k8s_client: client.ApiClient):
         self.api = client.CoreV1Api(k8s_client)
 
     def list_nodes(self) -> list[dict]:
         """
-        Returns a SHORT summary of all nodes in the cluster.
-        The agent uses it to quickly see if any node has a problem.
+        Returns a short summary of all nodes in the cluster.
 
         Returns (example):
             [
                 {"name": "worker-1", "ready": "True", "schedulable": True, "problems": []},
-                {"name": "worker-2", "ready": "True", "schedulable": True, "problems": ["DiskPressure"]},
+                {"name": "worker-2", "ready": "True", "schedulable": True,
+                 "problems": ["DiskPressure"]},
                 {"name": "worker-3", "ready": "Unknown", "schedulable": True, "problems": []},
             ]
 
@@ -39,13 +29,10 @@ class Nodes:
         return [
             {
                 "name": node.metadata.name,
-                # "True" - the node works, "False" - it is broken,
-                # "Unknown" - the node stopped sending reports (often it is down).
+                # "Unknown" means the node stopped sending reports (often it is down).
                 "ready": self._ready_status(node),
-                # False means somebody closed the node for maintenance:
-                # Kubernetes will not put NEW pods on it.
+                # False: the node is cordoned, new pods are not placed on it.
                 "schedulable": not node.spec.unschedulable,
-                # Only the names of the problems, for example ["DiskPressure"].
                 "problems": [p["type"] for p in self._find_problems(node)],
             }
             for node in response.items
@@ -53,8 +40,7 @@ class Nodes:
 
     def get_node_status(self, node_name: str) -> dict:
         """
-        Returns a detailed report about ONE node:
-        is it working, what problems it has and how many resources it has.
+        Returns a detailed report about one node: readiness, problems and resources.
 
         Returns (example):
             {
@@ -83,35 +69,25 @@ class Nodes:
         return {
             "name": node.metadata.name,
             "ready": ready.status if ready else "Unknown",
-            # The explanation from Kubernetes, useful when the node is NOT ready.
             "ready_message": ready.message if ready else None,
             "schedulable": not node.spec.unschedulable,
-
-            # Problems with their reason and message, not only the names.
             "problems": self._find_problems(node),
-
-            # Taints are "no entry" signs on the node. Kubernetes will not put
-            # a pod on this node unless the pod is allowed to ignore the sign.
-            # Kubernetes also adds them by itself, for example when the disk is full.
-            # They often explain why a pod is stuck in "Pending".
+            # Taints block pods that do not tolerate them. Kubernetes also adds
+            # them itself (for example on disk pressure). They often explain
+            # why a pod is stuck in Pending.
             "taints": [
                 {"key": t.key, "effect": t.effect}
                 for t in (node.spec.taints or [])
             ],
-
-            # All resources of the server.
             "capacity": self._pick_resources(node.status.capacity),
-            # Resources that pods can really use (a part is kept for the system).
+            # The part of capacity that pods can use.
             "allocatable": self._pick_resources(node.status.allocatable),
-
-            # The Kubernetes version on this node. Different versions on
-            # different nodes can sometimes explain strange problems.
             "kubelet_version": node.status.node_info.kubelet_version,
         }
 
     @staticmethod
     def _find_condition(node, condition_type: str):
-        """Finds one condition by its name (for example "Ready"). Returns None if there is no such condition."""
+        """Returns the condition with this type (for example "Ready") or None."""
         for condition in node.status.conditions or []:
             if condition.type == condition_type:
                 return condition
@@ -135,8 +111,7 @@ class Nodes:
     @staticmethod
     def _pick_resources(resources: dict | None) -> dict:
         """
-        Kubernetes gives many resource types. We keep only the main ones:
-        CPU, memory and the maximum number of pods on this node.
+        Keeps only the main resources: CPU, memory and the max number of pods.
         """
         resources = resources or {}
         return {

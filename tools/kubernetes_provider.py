@@ -1,5 +1,5 @@
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
 from kubernetes import client, config
 from kubernetes.config.config_exception import ConfigException
@@ -12,15 +12,13 @@ def kubernetes_client(
     kubeconfig_path: str | None = None,
     context: str | None = None,
 ) -> Iterator[client.ApiClient]:
-    """
-    Opens ONE connection to the Kubernetes cluster (ApiClient) and closes it on exit.
+    """Opens one connection to the cluster and closes it on exit.
 
-    Should be called only once - at the agent's entry point.
-    All components (logs, pods, events) receive this api_client
-    and create their own lightweight wrappers from it (CoreV1Api, AppsV1Api, ...).
+    All tools share this client and create light wrappers from it
+    (CoreV1Api, AppsV1Api).
 
-    kubeconfig_path: None = the standard file ~/.kube/config
-    context:         None = the current cluster from the kubeconfig
+    kubeconfig_path: None means ~/.kube/config.
+    context: None means the current context from the kubeconfig.
     """
     try:
         api_client = config.new_client_from_config(
@@ -28,8 +26,6 @@ def kubernetes_client(
             context=context,
         )
     except (ConfigException, FileNotFoundError) as e:
-        # No kubeconfig file, or no such context in it.
-        # Without a cluster the agent cannot work at all, so we stop here.
         raise ClusterError(f"Cannot load Kubernetes config: {e}") from e
 
     try:
