@@ -65,6 +65,8 @@ class AnthropicAgent:
         """One step: ask the model -> run the tools it asked for -> add the results."""
         max_steps = self._settings.llm.max_steps
 
+        # TODO: catch errors when the MCP server cannot start or the connection
+        # breaks, and raise an AppError with a short message instead.
         async with Client(self._server) as client:
             server_tools = await client.list_tools()
             self._tools = [
@@ -121,6 +123,8 @@ class AnthropicAgent:
     def _request_to_llm(self) -> LLMResult:
         """Sends one request to the Claude API and turns API errors into our errors."""
         model = self._settings.llm.model
+        # TODO: use prompt caching. The system prompt and the tools are the same
+        # on every step, so caching them makes each run cheaper.
         try:
             response = self._client.messages.create(
                 model=model,

@@ -28,6 +28,8 @@ def kubernetes_client(
     except (ConfigException, FileNotFoundError) as e:
         raise ClusterError(f"Cannot load Kubernetes config: {e}") from e
 
+    # TODO: add a default request timeout. The client has no global timeout setting,
+    # so a call to an unreachable cluster can hang. Read the value from config.py.
     try:
         yield api_client
     finally:

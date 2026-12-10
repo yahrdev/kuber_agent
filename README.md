@@ -174,6 +174,20 @@ rules:
 
 Bind it to a ServiceAccount and create a kubeconfig for this account.
 
+## Roadmap
+
+- [ ] **Tests.** Unit tests for the tools with a fake Kubernetes client, tests for
+  result cutting and error messages, and an agent loop test with a fake Claude API
+  and a fake MCP server.
+- [ ] **Kubernetes request timeout.** The Kubernetes Python client has no default
+  timeout, so a call to an unreachable cluster can hang. Add a default timeout
+  for every request and make it configurable in `config.py`.
+- [ ] **Prompt caching.** The system prompt and the tool definitions are the same
+  on every step, but they are sent again each time. Cache them to make runs cheaper.
+- [ ] **MCP server errors in the agent.** If the MCP server cannot start or the
+  connection breaks, the agent stops with a long traceback. Catch these errors
+  and show a short message, like for other app errors.
+
 ## Privacy
 
 Tool results (pod names, events, log lines) are sent to the Claude API.
